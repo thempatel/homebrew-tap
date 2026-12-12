@@ -1,9 +1,9 @@
 name: mdlr linux smoke test
 
-# Smoke-test the Linux builds of mdlr that this tap ships. The mdlr binary is
-# dynamically linked against its libc, so this confirms it actually loads and
-# runs `-h` on the matching runtime: glibc directly on the runner, musl inside
-# an Alpine container. macOS builds are covered by the cask.
+# Smoke-test the Linux builds of mdlr that this tap ships. Each build is run
+# on its matching runtime (glibc directly on the runner, musl inside an Alpine
+# container) to confirm it loads, runs `-h`, and parses a Go file with its
+# built-in tree-sitter grammars. macOS builds are covered by the cask.
 
 on:
   push:
@@ -56,21 +56,24 @@ jobs:
           curl -fsSL "$url" -o mdlr.tar.gz
           mkdir -p out
           tar xzf mdlr.tar.gz -C out
-          chmod +x out/mdlr out/mdlr-extract-go
+          chmod +x out/mdlr
           ls -l out
 
-      - name: Verify mdlr -h works
+      - name: Verify mdlr runs and parses Go
         run: |
+          mkdir -p sample/.git
+          printf 'module sample\n\ngo 1.21\n' > sample/go.mod
+          printf 'package sample\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n' > sample/add.go
+          cat > check.sh <<'SH'
+          set -e
+          ./out/mdlr -h > /dev/null
+          cd sample
+          ../out/mdlr ls | tee ls.txt
+          grep -q 'add.go::Add' ls.txt
+          SH
           if [ "${{ matrix.libc }}" = "musl" ]; then
             # musl binary needs a musl runtime, so run it inside Alpine.
-            docker run --rm -v "$PWD/out":/out -w /out alpine:latest ./mdlr -h | tee help.txt
+            docker run --rm -v "$PWD":/w -w /w alpine:latest sh check.sh
           else
-            out/mdlr -h | tee help.txt
+            sh check.sh
           fi
-          test -s help.txt
-
-      - name: Verify mdlr-extract-go compiled
-        run: |
-          # Statically-linked Go binary, so a header check is enough and is
-          # libc/arch-independent.
-          file out/mdlr-extract-go | grep -q ELF
